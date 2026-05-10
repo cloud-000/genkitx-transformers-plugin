@@ -1,3 +1,4 @@
 export async function detectBestDevice() {
-    return navigator.gpu ? "webgpu" : "wasm";
+    if (window) return navigator.gpu ? "webgpu" : "wasm";
+    return "cpu";
 }

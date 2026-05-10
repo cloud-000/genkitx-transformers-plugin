@@ -1,14 +1,23 @@
 {
-    "name": "genkitx-local-plugin",
+    "name": "genkitx-transformers-plugin",
     "version": "1.0.0",
-    "description": "",
+    "description": "Genkit Plugin for transformers js",
     "main": "index.js",
     "scripts": {
-        "test": "echo \"Error: no test specified\" && exit 1"
+        "test": "npx tsx tests/test.ts",
+        "build": "npx tsc --project tsconfig.build.json"
     },
-    "keywords": [],
+    "files": [
+        "dist"
+    ],
+    "keywords": [
+        "genkit-plugin",
+        "genkit-model",
+        "transformers",
+        "onnx"
+    ],
     "author": "",
-    "license": "ISC",
+    "license": "MIT",
     "type": "module",
     "dependencies": {
         "@huggingface/transformers": "^4.2.0",

@@ -3,15 +3,14 @@ import {
     z,
     type GenerateRequest,
     type GenerateResponseData,
-    type MessageData,
-    type StreamingCallback,
-    type GenerateResponseChunkData,
 } from "genkit";
 import {
     pipeline,
     type TextGenerationPipeline,
 } from "@huggingface/transformers";
 import { detectBestDevice } from "./device.js";
+import type { modelTypeSpecific } from "./index.js";
+import { NAME } from "./constants.js";
 
 const pipelineCache = new Map<string, TextGenerationPipeline>();
 
@@ -20,21 +19,42 @@ interface LocalModelOptions {
     dtype?: string;
 }
 
+let defaultConfig = {
+    max_new_tokens: 128,
+    temperature: 0.7,
+    do_sample: true,
+};
+
+let defaultJinja = `{% if system_message %}
+{{ "System: " + system_message + "\n" }}
+{% endif %}
+{% if user_message %}
+{{ "User: " + user_message + "\n" }}
+{% endif %}
+{{ "Assistant: " }}`;
+
 export function registerLocalModel(
     ai: Genkit,
-    modelId: string,
+    modelId: string | modelTypeSpecific,
     { device, dtype }: LocalModelOptions,
 ) {
+    if (typeof modelId !== "string") {
+        dtype = modelId.dtype ?? dtype;
+        modelId = modelId.name;
+    }
     ai.defineModel(
         {
-            name: `localAI/${modelId}`,
+            name: `${NAME}/${modelId}`,
             label: `Local: ${modelId}`,
+            configSchema: z.object({
+                chatMode: z.boolean().optional(),
+                config: z.any().optional(),
+            }),
             supports: { multiturn: true },
         },
-        async (
-            request: GenerateRequest,
-            streamingCallback?: StreamingCallback<GenerateResponseChunkData>,
-        ): Promise<GenerateResponseData> => {
+        async (request: GenerateRequest): Promise<GenerateResponseData> => {
+            let { chatMode = false } = request.config;
+
             // Lazy-load and cache the pipeline
             if (!pipelineCache.has(modelId)) {
                 const resolvedDevice =
@@ -43,53 +63,43 @@ export function registerLocalModel(
                 const pipe = await pipeline("text-generation", modelId, {
                     device: resolvedDevice as any,
                     dtype: dtype as any,
-                    progress_callback: (p: any) => {
-                        // You could surface this via streamingCallback or a custom event
-                    },
                 });
                 pipelineCache.set(modelId, pipe as TextGenerationPipeline);
             }
 
             const pipe = pipelineCache.get(modelId)!;
 
-            // Convert Genkit messages to format expected by transformers.js
-            const messages = request.messages.map((m) => ({
-                role: m.role,
-                content: m.content.map((c) => c.text || "").join(""),
-            }));
-
-            // Use the tokenizer's chat template if available
-            const prompt = pipe.tokenizer.apply_chat_template(messages, {
-                tokenize: false,
-                add_generation_prompt: true,
-            }) as string;
-
-            // Streaming via token callbacks
-            const chunks: string[] = [];
-            await pipe(prompt, {
-                max_new_tokens: (request.config as any)?.maxOutputTokens ?? 512,
-                temperature: (request.config as any)?.temperature ?? 1.0,
-                do_sample: true,
-                callback_function: (beams: any) => {
-                    const token = pipe.tokenizer.decode(
-                        [beams[0].output_token_ids.at(-1)],
-                        { skip_special_tokens: true },
-                    );
-                    chunks.push(token);
-                    streamingCallback?.({
-                        index: 0,
-                        content: [{ text: token }],
-                    });
-                },
-            });
-
+            let prompt: string | { role: string; content: string }[];
+            if (chatMode) {
+                // Convert Genkit messages to format expected by transformers.js
+                prompt = request.messages.map((m) => ({
+                    role: m.role,
+                    content: m.content.map((c) => c.text || "").join(""),
+                }));
+                // Use the tokenizer's chat template if available
+                pipe.tokenizer.chat_template =
+                    pipe.tokenizer.chat_template ?? defaultJinja;
+                prompt = pipe.tokenizer.apply_chat_template(prompt, {
+                    tokenize: false,
+                    // add_generation_prompt: true,
+                }) as string;
+            } else {
+                prompt = request.messages[0]!.content.map((m) => m.text).join(
+                    "",
+                );
+            }
+            let finalText = await pipe(
+                prompt,
+                Object.assign(defaultConfig, request.config.config ?? {}),
+            );
             return {
                 message: {
                     role: "model",
-                    content: [{ text: chunks.join("") }],
+                    content: [{ text: finalText[0]?.generated_text as string }],
                 },
                 finishReason: "stop",
             };
+            // return finalText;
         },
     );
 }
